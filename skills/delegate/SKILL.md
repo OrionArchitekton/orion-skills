@@ -67,6 +67,12 @@ delegate.fanout([
 - codex runs `codex exec -s <sandbox> -c approval_policy="never"` (both pinned after `exec`, never
   inherited from the user's codex config). The sandbox defaults to read-only; `--write` escalates to
   `workspace-write` (never `danger-full-access`).
+- codex also runs with `--ignore-rules`: user and project execpolicy `.rules` files are not loaded.
+  Codex runs a command matched by an explicit `allow` rule outside the sandbox without prompting,
+  so an approval saved in an interactive session must not lift a delegated run. Managed
+  requirements policy still applies. A codex CLI without the flag rejects the argv (fail-closed).
+  Opt-in live check: `DELEGATE_LIVE_CANARY=1 DELEGATE_LIVE_CANARY_AUTH=<auth.json> python -m pytest
+  tests/test_delegate_exec_policy_isolation.py` (spends a little model quota).
 - codex stdin is `/dev/null` (guards the >=0.120 non-TTY exec deadlock).
 - **Rule of Two:** a delegate acting on untrusted input must not also hold private access AND
   unsandboxed/consequential output at once. Keep the sandbox read-only unless you have vetted the input.

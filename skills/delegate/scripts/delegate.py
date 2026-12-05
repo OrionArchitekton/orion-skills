@@ -144,7 +144,11 @@ def build_argv(target: str, task: str, *, write: bool = False, model=None) -> li
         sandbox = "workspace-write" if write else "read-only"
         # Explicit sandbox + approval policy after `exec` so the run never inherits the user's
         # codex config (whose defaults can be danger-full-access). workspace-write only on --write.
-        argv = [cli, "exec", "-s", sandbox, "-c", 'approval_policy="never"']
+        # --ignore-rules: codex runs a command matched by an explicit `allow` execpolicy rule
+        # OUTSIDE the sandbox, so a rule saved in an earlier interactive session would lift a
+        # read-only delegation. Skip user and project .rules files; managed requirements policy
+        # still applies. Fail-closed on a codex too old to know the flag (it rejects the argv).
+        argv = [cli, "exec", "--ignore-rules", "-s", sandbox, "-c", 'approval_policy="never"']
         if model:
             argv += ["-m", model]
         argv.append(task)
