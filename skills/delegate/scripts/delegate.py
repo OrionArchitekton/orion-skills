@@ -142,7 +142,9 @@ def build_argv(target: str, task: str, *, write: bool = False, model=None) -> li
     cli = resolve_cli(target)
     if target == "codex":
         sandbox = "workspace-write" if write else "read-only"
-        argv = [cli, "exec", "-s", sandbox]
+        # Explicit sandbox + approval policy after `exec` so the run never inherits the user's
+        # codex config (whose defaults can be danger-full-access). workspace-write only on --write.
+        argv = [cli, "exec", "-s", sandbox, "-c", 'approval_policy="never"']
         if model:
             argv += ["-m", model]
         argv.append(task)

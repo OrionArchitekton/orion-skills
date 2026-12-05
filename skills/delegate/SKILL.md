@@ -64,7 +64,9 @@ delegate.fanout([
   checked again immediately before dispatch; launcher identity is preserved.
   Unsafe selections raise `DelegateError`, with no fallback to another CLI.
   This is workspace path exclusion, not publisher/binary authentication.
-- codex sandbox defaults read-only; `--write` escalates to `workspace-write` (never `danger-full-access`).
+- codex runs `codex exec -s <sandbox> -c approval_policy="never"` (both pinned after `exec`, never
+  inherited from the user's codex config). The sandbox defaults to read-only; `--write` escalates to
+  `workspace-write` (never `danger-full-access`).
 - codex stdin is `/dev/null` (guards the >=0.120 non-TTY exec deadlock).
 - **Rule of Two:** a delegate acting on untrusted input must not also hold private access AND
   unsandboxed/consequential output at once. Keep the sandbox read-only unless you have vetted the input.
