@@ -14,7 +14,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -121,8 +120,54 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
 
     def test_unreadable_rules_fail_closed(self):
         self.write(self.user_rules, 'prefix_rule(pattern=["ls"], decision="allow")\n')
-        with mock.patch.object(delegate.Path, 'read_text', side_effect=PermissionError('fixture')):
+        with mock.patch.object(delegate.os, 'open', side_effect=PermissionError('fixture')):
             with self.assertRaises(delegate.DelegateError):
+                self.check()
+
+    def test_strict_allow_only_grammar_accepts_common_forms(self):
+        self.write(self.user_rules,
+                   '# saved approvals\n\n'
+                   'prefix_rule(pattern=["C:\\\\Program Files\\\\pwsh.exe", "-c"], decision="allow")\n'
+                   "prefix_rule(pattern=['git', 'log'], decision='allow', justification='read only')\n"
+                   'prefix_rule(pattern=["echo", "say \\"hi\\""])  # trailing comment\n')
+        self.check()
+
+    def test_anything_outside_the_strict_grammar_fails_closed(self):
+        cases = ('prefix_rule(["git"], "for" + "bidden")\n',
+                 'prefix_rule(pattern=["git"], decision="allow" if False else "pro" + "mpt")\n',
+                 'prefix_rule(pattern=["git"], decision="allow"[:0] + D)\n',
+                 'prefix_rule(\n    pattern=["git"],\n    decision="allow",\n)\n',
+                 'load("other.rules", "x")\n',
+                 'def f():\n    pass\n',
+                 "network_rule(host='example.com', protocol='https')\n",
+                 'prefix_rule(pattern=["git"], decision="allow");prefix_rule(pattern=["rm"], decision="forbidden")\n')
+        for text in cases:
+            with self.subTest(text=text):
+                self.write(self.user_rules, text)
+                with self.assertRaises(delegate.DelegateError):
+                    self.check()
+
+    def test_symlinked_and_special_entries_are_not_read(self):
+        # Codex only loads regular .rules files (it does not follow entry symlinks), so the
+        # preflight must not open or block on anything else.
+        target = Path(self.temp.name) / 'elsewhere.txt'
+        target.write_text('prefix_rule(pattern=["git"], decision="forbidden")\n')
+        (self.user_rules / 'link.rules').symlink_to(target)
+        os.mkfifo(self.user_rules / 'fifo.rules')
+        self.check()
+
+    def test_oversized_rules_file_fails_closed(self):
+        line = 'prefix_rule(pattern=["ls"], decision="allow")\n'
+        self.write(self.user_rules, line * (delegate._MAX_RULES_BYTES // len(line) + 2))
+        with self.assertRaisesRegex(delegate.DelegateError, 'too large'):
+            self.check()
+
+    def test_extra_codex_homes_cover_launchers_that_remap_codex_home(self):
+        remapped = Path(self.temp.name) / 'launcher-home'
+        self.write(remapped / 'rules', 'prefix_rule(pattern=["git"], decision="forbidden")\n')
+        self.check()
+        with mock.patch.dict(os.environ, {'DELEGATE_EXTRA_CODEX_HOMES': str(remapped)}):
+            with self.assertRaisesRegex(delegate.DelegateError, 'launcher-home'):
                 self.check()
 
     def test_dispatch_refuses_before_spawning(self):
@@ -150,8 +195,10 @@ class LiveCodexRuleCanaryTest(unittest.TestCase):
                                       credentials, so a run may rotate that login for every
                                       session sharing it; point this at a dedicated login if
                                       that matters.
-    DELEGATE_LIVE_CANARY_CODEX=<path> optional absolute codex binary (bypasses wrappers that
-                                      override CODEX_HOME); default is the first `codex` on PATH
+    DELEGATE_LIVE_CANARY_CODEX=<path> REQUIRED absolute path to the codex CLI itself, never a
+                                      wrapper: a launcher that remaps CODEX_HOME would ignore the
+                                      fixture home and could copy the test login into its own.
+                                      The test fails if codex leaves no state in the fixture home.
     DELEGATE_LIVE_CANARY_MODEL=<id>   optional model id
     """
 
@@ -159,9 +206,9 @@ class LiveCodexRuleCanaryTest(unittest.TestCase):
         auth = os.environ.get('DELEGATE_LIVE_CANARY_AUTH', '')
         if not auth or not os.path.isfile(auth):
             self.skipTest('DELEGATE_LIVE_CANARY_AUTH must name an existing auth.json')
-        self.codex = os.environ.get('DELEGATE_LIVE_CANARY_CODEX') or shutil.which('codex')
-        if not self.codex:
-            self.skipTest('codex not found')
+        self.codex = os.environ.get('DELEGATE_LIVE_CANARY_CODEX', '')
+        if not os.path.isabs(self.codex) or not os.access(self.codex, os.X_OK):
+            self.skipTest('DELEGATE_LIVE_CANARY_CODEX must be the absolute path of the codex CLI')
         self.temp = tempfile.TemporaryDirectory(prefix='delegate-rule-canary-')
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
@@ -219,6 +266,9 @@ class LiveCodexRuleCanaryTest(unittest.TestCase):
         argv = self.build(model)
         # Control: the same argv without the flag proves the canary is otherwise allowed.
         self.run_delegate_argv([tok for tok in argv if tok != '--ignore-rules'])
+        state = {p.name for p in self.home.iterdir()} - {'rules', 'auth.json'}
+        self.assertTrue(state, 'codex left no state in the fixture CODEX_HOME; the launcher is '
+                               'probably a wrapper that remaps it, so the fixture rule was not used')
         if not self.canary.exists():
             self.skipTest('control run did not write the canary (model declined or rule format '
                           'changed); the canary cannot prove anything on this host')
