@@ -134,6 +134,9 @@ class WebDesignTriadContractTest(unittest.TestCase):
         self.assertRegex(item7, r"(?i)JavaScript-only projects[^.]*declared lint and build")
         # A references-only root tsconfig must not let edited sources skip the typecheck.
         self.assertRegex(item7, r"(?i)project `references`[^.]*`tsc -b`[^.]*`tsc --noEmit -p")
+        # A root config with its own files plus references must also use the reference-aware check.
+        self.assertRegex(item7, r"(?i)also lists its own files")
+        self.assertNotRegex(item7, r"(?i)only lists project `references`")
 
         checks = _section(ref_text, "Pre-Capture Unit Checks")
         first = re.search(r"^1\. (.*)$", checks, re.MULTILINE)
@@ -141,6 +144,8 @@ class WebDesignTriadContractTest(unittest.TestCase):
         self.assertRegex(first.group(1), r"`tsc --noEmit`[^.]*`tsconfig\.json`")
         self.assertRegex(first.group(1), r"(?i)JavaScript-only projects[^.]*declared lint and build")
         self.assertRegex(first.group(1), r"(?i)project `references`[^.]*`tsc -b`[^.]*`tsc --noEmit -p")
+        self.assertRegex(first.group(1), r"(?i)also lists its own files")
+        self.assertNotRegex(first.group(1), r"(?i)only lists project `references`")
         self.assertRegex(first.group(1), r"React 19 Compiler code omitting manual `useMemo`/`useCallback`")
 
     def test_reviewer_warning_rubric_covers_calibration_tells_and_honors_brief(self):
