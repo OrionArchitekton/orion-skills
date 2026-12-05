@@ -188,7 +188,8 @@ class DelegateResolutionTest(unittest.TestCase):
                     recorded = json.loads(self.marker.read_text())
                     if style != 'shim':
                         self.assertEqual(recorded['argv'][0], str(launcher))
-                    self.assertEqual(recorded['argv'][1:], ['exec', '-s', 'read-only', 'harmless fixture'])
+                    self.assertEqual(recorded['argv'][1:], ['exec', '-s', 'read-only', '-c',
+                                                            'approval_policy="never"', 'harmless fixture'])
                     self.assertEqual(recorded['stdin'], '')
                     self.marker.unlink()
 
@@ -229,7 +230,8 @@ class DelegateResolutionTest(unittest.TestCase):
         codex = delegate.dispatch('codex', 'two words', write=True, model='fixture-model')
         self.assertTrue(codex['ok'])
         data = json.loads(self.marker.read_text())
-        self.assertEqual(data['argv'][1:], ['exec', '-s', 'workspace-write', '-m', 'fixture-model', 'two words'])
+        self.assertEqual(data['argv'][1:], ['exec', '-s', 'workspace-write', '-c', 'approval_policy="never"',
+                                            '-m', 'fixture-model', 'two words'])
         self.assertEqual(set(data['env']), {'PATH', 'HOME', 'LANG'})
         grok = delegate.dispatch('grok', 'two words')
         self.assertTrue(grok['ok'])
