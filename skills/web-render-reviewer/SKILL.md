@@ -14,7 +14,7 @@ Read `<bundle>/manifest.json` first, then inspect every artifact directly (mark 
 - `<bundle>/qa_report.json`: full-DOM `@axe-core/playwright`, `html-validate`, `colorjs.io` contrast ratios, `horizontalOverflowPx` at `375`/`768`/`1280`, desktop `h1` + CTA `900px` fold bounding boxes, rendered DOM + `<title>` `U+2013/U+2014/U+2015` dash scan, and `prefers-reduced-motion` stylesheet check.
 - Every screenshot under `pages[].screenshots` and `pages[].fold_screenshots` (`375x812`, `768x1024`, `1280x900`), plus every tile in `pages[].tiles["375"]` and any `form_check.checks[].after_screenshot`. Never judge an image you did not open.
 - `<bundle>/reference/` (`reference.path` and `reference.note`).
-- `DESIGN.md` from the captured repo: the authoritative record of explicitly briefed deviations (written by `orion-web-director`). The WARNING-rubric brief exemption applies only to a deviation recorded there; `reference.note` or an unrecorded claim never grants it. Missing `DESIGN.md` means no exemption.
+- `DESIGN.md` from the captured repo (optional, never required evidence): when present, it is the authoritative record of explicitly briefed deviations (written by `orion-web-director`), and the WARNING-rubric brief exemption applies only to a deviation recorded there; `reference.note` or an unrecorded claim never grants it. When absent, review against the named reference, grant no exemption, and record `no DESIGN.md` as `INFO`; its absence is never `VERDICT: FIX FIRST`.
 - `<bundle>/links.json` and `<bundle>/detector/report.json` (`detector/findings.json` via targeted search when large).
 - Optional Atlas `Qwen2.5-VL-7B` multimodal critique pass (when configured): treat its output as advisory visual corroboration only, never overriding pixel inspection or deterministic `BLOCKING` gates.
 
@@ -32,10 +32,11 @@ Read `<bundle>/manifest.json` first, then inspect every artifact directly (mark 
   - Tablet (`768`) degradation, primary CTA below `1280x900` fold, `html-validate` errors, or missing `@media (prefers-reduced-motion)` rule.
 - **INFO:**
   - Detector advisory rules, minor spacing/rhythm polish, skipped rewrite links, or inconclusive non-critical notes.
+  - `no DESIGN.md` when the captured repo has no `DESIGN.md` (review proceeds against the named reference with no brief exemption).
 
 ## Output Contract (under 450 words)
 
-- Line 1: `VERDICT: FIX FIRST` whenever any required evidence (including `qa_report.json`, links/forms/detector reports when required, or any required viewport/phone/fold/tile screenshot) is missing, unreadable, or uninspected, OR when any `BLOCKING` finding exists; `VERDICT: READY` only after all required evidence has been inspected and zero `BLOCKING` findings remain.
+- Line 1: `VERDICT: FIX FIRST` whenever any required evidence (including `qa_report.json`, links/forms/detector reports when required, or any required viewport/phone/fold/tile screenshot; `DESIGN.md` is optional and never required evidence) is missing, unreadable, or uninspected, OR when any `BLOCKING` finding exists; `VERDICT: READY` only after all required evidence has been inspected and zero `BLOCKING` findings remain.
 - `BUNDLE:` site/repo, commit short, screenshot/tile counts opened, QA + detector + link + form statuses
 - `REFERENCE:` opened status and closest match or drift clause
 - `FINDINGS:` `SEVERITY | <route>@<width> or <key> | what is wrong | smallest fix`
