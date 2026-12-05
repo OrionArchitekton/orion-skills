@@ -25,7 +25,8 @@ Read `<bundle>/manifest.json` first, then inspect every artifact directly (mark 
   - Phone-width (`375`) clipping, overlapping controls, or illegible text visible in PNG tiles.
   - Incomplete bundle (`manifest.bundle_problems` non-empty) or missing required QA/detector run when required.
 - **WARNING:**
-  - Any of the multi-source AI-design tells (purple/violet gradients, Inter/default sans everywhere, rows of 3 identical cards, tracked-caps eyebrow labels above headings, single accented word in headline, unbriefed `#F4F1EA` cream + `#D97757` terracotta chrome, or fake `01 / 02 / 03` markers on non-sequential content).
+  - Any of the multi-source AI-design tells (purple/violet gradients, Inter/default sans everywhere, rows of 3 identical cards, tracked-caps eyebrow labels above headings, single accented, italicized, or recolored word in headline, and, unless the brief explicitly requests them, `#F4F1EA` cream + `#D97757` / `#C45C26` terracotta chrome, middle-dot metadata chains (`A · B · C`), trailing arrows (`->`) appended to every link or CTA, or `01 / 02 / 03` markers on non-sequential content).
+  - Microcopy drift (button and toast verbs that do not match end-to-end, generic `Submit` where a specific verb fits, or apologetic, non-actionable empty/error states).
   - Reference drift (palette hex, typography, or layout archetype contradicting `DESIGN.md` / `reference.path`).
   - Tablet (`768`) degradation, primary CTA below `1280x900` fold, `html-validate` errors, or missing `@media (prefers-reduced-motion)` rule.
 - **INFO:**

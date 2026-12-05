@@ -1,4 +1,9 @@
-"""Contract tests for the 9-stage web design triad and public hygiene."""
+"""Contract tests for the 9-stage web design triad and public hygiene.
+
+Each rule is asserted inside the section or list item that must carry it, so a
+rule that moves to the wrong stage, or is removed while a stray keyword stays
+elsewhere in the document, fails the contract.
+"""
 
 from __future__ import annotations
 
@@ -24,14 +29,56 @@ def _load_redactor():
     return module
 
 
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _section(md: str, heading: str) -> str:
+    """Return the body of a `## heading` section, up to the next `## ` heading."""
+    match = re.search(
+        rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", md, re.MULTILINE | re.DOTALL
+    )
+    assert match is not None, f"Missing section: ## {heading}"
+    return match.group(1)
+
+
+def _numbered_item(md: str, number: int, title: str) -> str:
+    """Return the single-line body of a `N. **Title:** ...` list item."""
+    match = re.search(
+        rf"^{number}\. \*\*{re.escape(title)}:\*\*(.*)$", md, re.MULTILINE
+    )
+    assert match is not None, f"Missing list item: {number}. **{title}:**"
+    return match.group(1)
+
+
+def _bold_bullet(md: str, label: str) -> str:
+    """Return the single-line body of a `- **Label:** ...` bullet."""
+    match = re.search(rf"^- \*\*{re.escape(label)}:\*\*(.*)$", md, re.MULTILINE)
+    assert match is not None, f"Missing bullet: - **{label}:**"
+    return match.group(1)
+
+
+def _warning_block(md: str) -> str:
+    match = re.search(r"^- \*\*WARNING:\*\*\n(.*?)(?=^- \*\*INFO:\*\*)", md, re.MULTILINE | re.DOTALL)
+    assert match is not None, "Missing WARNING block in severity rubric"
+    return match.group(1)
+
+
 class WebDesignTriadContractTest(unittest.TestCase):
     def test_director_stage2_has_precode_genericness_check_and_pointer(self):
-        director_md = (ROOT / "skills/orion-web-director/SKILL.md").read_text(encoding="utf-8")
-        self.assertRegex(director_md, r"(?is)stage|2\.\s*\*\*creative direction\*\*")
-        self.assertRegex(director_md, r"(?i)genericness|unrelated")
-        self.assertIn("references/archetypes-and-tokens.md", director_md)
-        self.assertRegex(director_md, r"(?i)ai[- ]slop")
-        self.assertRegex(director_md, r"(?i)microcopy")
+        director_md = _read("skills/orion-web-director/SKILL.md")
+        lifecycle = _section(director_md, "The 9-Stage Studio Lifecycle")
+        stage2 = _numbered_item(lifecycle, 2, "Creative Direction")
+        self.assertRegex(stage2, r"(?i)pre-code genericness self-check")
+        self.assertRegex(stage2, r"(?i)would not fit an unrelated industry brief")
+        discovery = _numbered_item(lifecycle, 1, "Discovery")
+        self.assertNotRegex(discovery, r"(?i)genericness")
+
+        depth = _section(director_md, "Reference Depth")
+        self.assertIn("references/archetypes-and-tokens.md", depth)
+        self.assertRegex(depth, r"(?i)during Stages 2 and 3")
+        self.assertRegex(depth, r"(?i)ai-slop calibration rules")
+        self.assertRegex(depth, r"(?i)ux microcopy discipline")
 
     def test_director_reference_depth_covers_calibration_rules_within_budget(self):
         ref_path = ROOT / "skills/orion-web-director/references/archetypes-and-tokens.md"
@@ -40,36 +87,86 @@ class WebDesignTriadContractTest(unittest.TestCase):
         self.assertLessEqual(len(lines), 95, f"Expected <=95 lines, got {len(lines)}")
         self.assertFalse(BAD_DASH_RE.search(text), "Found banned long dash in archetypes-and-tokens.md")
 
+        calibration = _section(text, "AI-Slop Calibration and UX Microcopy")
+        self.assertRegex(calibration, r"(?i)reject default ai clusters unless the brief explicitly requests them")
+
         # 1. Explicit AI-slop default clusters
-        self.assertIn("#F4F1EA", text)
-        self.assertIn("#D97757", text)
-        self.assertRegex(text, r"(?i)middle-dot")
-        self.assertRegex(text, r"(?i)uppercase.*eyebrow|eyebrow")
-        self.assertRegex(text, r"(?i)trailing arrow|->")
+        palette = _bold_bullet(calibration, "Default palette and chrome tells")
+        self.assertRegex(palette, r"^\s*Reject\b")
+        for token in ("#F4F1EA", "#D97757", "#C45C26"):
+            self.assertIn(token, palette)
+        self.assertRegex(palette, r"(?i)middle-dot metadata chains")
+        self.assertRegex(palette, r"(?i)tracked uppercase eyebrow")
+        self.assertRegex(palette, r"(?i)trailing arrows \(`->`\)")
 
         # 2. True-sequence numbering rule
-        self.assertRegex(text, r"01\s*/\s*02\s*/\s*03")
-        self.assertRegex(text, r"(?i)chronological|ordered pipeline|real sequence")
+        numbering = _bold_bullet(calibration, "True-sequence numbering")
+        self.assertRegex(numbering, r"01\s*/\s*02\s*/\s*03")
+        self.assertRegex(numbering, r"(?i)strictly for chronological steps or ordered pipelines")
+        self.assertRegex(numbering, r"(?i)unordered feature and problem blocks unnumbered")
 
         # 3. Unified h1 voice
-        self.assertRegex(text, r"<h1>")
-        self.assertRegex(text, r"(?i)italicizing|recoloring|emphasis word")
+        h1 = _bold_bullet(calibration, "Unified `<h1>` voice")
+        self.assertRegex(h1, r"(?i)one cohesive typographic statement")
+        self.assertRegex(h1, r"(?i)rather than italicizing or recoloring a single emphasis word")
 
         # 4. Verb-consistent UX microcopy
-        self.assertRegex(text, r"Publish.*Published")
-        self.assertRegex(text, r"Save changes")
-        self.assertRegex(text, r"(?i)non-apologetic")
+        microcopy = _bold_bullet(calibration, "Verb-consistent microcopy")
+        self.assertRegex(microcopy, r"`Publish` produces `Published`")
+        self.assertRegex(microcopy, r"`Save changes` over `Submit`")
+        self.assertRegex(microcopy, r"(?i)non-apologetic")
 
     def test_frontend_builder_covers_react19_compiler_and_tsc_check(self):
-        skill_text = (ROOT / "skills/orion-frontend-builder/SKILL.md").read_text(encoding="utf-8")
-        ref_lines = (ROOT / "skills/orion-frontend-builder/references/primitives-and-assets.md").read_text(encoding="utf-8").splitlines()
+        skill_text = _read("skills/orion-frontend-builder/SKILL.md")
+        ref_text = _read("skills/orion-frontend-builder/references/primitives-and-assets.md")
+        ref_lines = ref_text.splitlines()
         self.assertLessEqual(len(ref_lines), 95, f"Expected <=95 lines, got {len(ref_lines)}")
-        combined = skill_text + "\n" + "\n".join(ref_lines)
-        self.assertFalse(BAD_DASH_RE.search(combined), "Found banned long dash in orion-frontend-builder")
-        self.assertIn("React 19 Compiler", combined)
-        self.assertIn("useMemo", combined)
-        self.assertIn("useCallback", combined)
-        self.assertIn("tsc --noEmit", combined)
+        self.assertFalse(BAD_DASH_RE.search(skill_text + ref_text), "Found banned long dash in orion-frontend-builder")
+
+        build = _section(skill_text, "Build Contract")
+        item7 = _numbered_item(build, 7, "Reduced Motion, Compiler & Freeze Safety")
+        self.assertRegex(item7, r"Under React 19 Compiler, omit manual `useMemo`/`useCallback` micro-optimizations")
+        self.assertRegex(item7, r"(?i)unless profiling proves an escape hatch is required")
+        # Typecheck applies to TypeScript projects; JavaScript-only projects get a declared alternative.
+        self.assertRegex(item7, r"`tsc --noEmit`[^.]*when the project has a `tsconfig\.json`")
+        self.assertRegex(item7, r"(?i)JavaScript-only projects[^.]*declared lint and build")
+
+        checks = _section(ref_text, "Pre-Capture Unit Checks")
+        first = re.search(r"^1\. (.*)$", checks, re.MULTILINE)
+        self.assertIsNotNone(first)
+        self.assertRegex(first.group(1), r"`tsc --noEmit`[^.]*`tsconfig\.json`")
+        self.assertRegex(first.group(1), r"(?i)JavaScript-only projects[^.]*declared lint and build")
+        self.assertRegex(first.group(1), r"React 19 Compiler code omitting manual `useMemo`/`useCallback`")
+
+    def test_reviewer_warning_rubric_covers_calibration_tells_and_honors_brief(self):
+        reviewer = _read("skills/web-render-reviewer/SKILL.md")
+        warning = _warning_block(_section(reviewer, "Severity Rubric"))
+        tells = re.search(r"^  - Any of the multi-source AI-design tells(.*)$", warning, re.MULTILINE)
+        self.assertIsNotNone(tells, "AI-design tells bullet missing from WARNING block")
+        tells_line = tells.group(1)
+        # Original five tells stay unconditional.
+        for tell in (
+            "purple/violet gradients",
+            "Inter/default sans everywhere",
+            "rows of 3 identical cards",
+            "tracked-caps eyebrow labels above headings",
+        ):
+            self.assertIn(tell, tells_line)
+        self.assertRegex(tells_line, r"single accented, italicized, or recolored word in headline")
+        # Reference-derived clusters are exempt only when the brief explicitly requests them.
+        briefed = re.search(r"unless the brief explicitly requests them,(.*)$", tells_line)
+        self.assertIsNotNone(briefed, "Brief exemption clause missing from AI-design tells")
+        exempt = briefed.group(1)
+        for token in ("#F4F1EA", "#D97757", "#C45C26"):
+            self.assertIn(token, exempt)
+        self.assertRegex(exempt, r"(?i)middle-dot metadata chains")
+        self.assertRegex(exempt, r"(?i)trailing arrows \(`->`\)")
+        self.assertRegex(exempt, r"`01 / 02 / 03` markers on non-sequential content")
+
+        microcopy = re.search(r"^  - Microcopy drift(.*)$", warning, re.MULTILINE)
+        self.assertIsNotNone(microcopy, "Microcopy drift bullet missing from WARNING block")
+        self.assertRegex(microcopy.group(1), r"(?i)button and toast verbs")
+        self.assertRegex(microcopy.group(1), r"(?i)apologetic")
 
     def test_triad_skills_pass_public_redactor_and_have_no_long_dashes(self):
         with tempfile.TemporaryDirectory() as td:
