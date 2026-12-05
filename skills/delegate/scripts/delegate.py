@@ -131,26 +131,69 @@ def _assert_no_bypass(argv: list) -> list:
     return argv
 
 
-# Every `decision=` in an inherited codex .rules file must be the literal "allow"; any quoted
-# restrictive decision word anywhere (positional or keyword) also counts as restrictive.
-_RULE_DECISION_KWARG = re.compile(r"\bdecision\s*=\s*(\"[^\"\n]*\"|'[^'\n]*'|[^\s,)]+)")
-_RESTRICTIVE_LITERAL = re.compile(r"[\"'](?:forbidden|prompt|deny)[\"']")
+# Strict allow-only grammar for inherited codex .rules files. Codex evaluates them as Starlark,
+# so anything a line-level parser cannot PROVE to be a plain allow rule is treated as possibly
+# restrictive and refuses the delegation (fail-closed). Accepted, one rule per line:
+#   prefix_rule(pattern=[<str>, ...]) / (..., decision="allow") / (..., justification=<str>)
+# plus blank lines and `#` comments. Strings are plain single- or double-quoted literals.
+_STR = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+_ALLOW_RULE_LINE = re.compile(
+    r"\s*prefix_rule\(\s*pattern\s*=\s*\[\s*" + _STR + r"(?:\s*,\s*" + _STR + r")*\s*\]"
+    r"(?:\s*,\s*decision\s*=\s*(?:\"allow\"|'allow'))?"
+    r"(?:\s*,\s*justification\s*=\s*" + _STR + r")?"
+    r"\s*\)\s*(?:#[^\n]*)?"
+    r"|\s*network_rule\(\s*host\s*=\s*" + _STR + r"\s*,\s*protocol\s*=\s*" + _STR +
+    r"\s*,\s*decision\s*=\s*(?:\"allow\"|'allow')"
+    r"(?:\s*,\s*justification\s*=\s*" + _STR + r")?\s*\)\s*(?:#[^\n]*)?")
+_COMMENT_OR_BLANK = re.compile(r"\s*(?:#[^\n]*)?")
+_MAX_RULES_BYTES = 4 * 1024 * 1024   # per file; larger files fail closed
+
+
+def _extra_codex_homes() -> list:
+    """Operator-declared homes for launchers that remap CODEX_HOME before starting codex
+    (os.pathsep-separated DELEGATE_EXTRA_CODEX_HOMES); their rules are scanned too."""
+    raw = os.environ.get("DELEGATE_EXTRA_CODEX_HOMES", "")
+    return [p for p in raw.split(os.pathsep) if p]
 
 
 def _codex_rules_dirs(env: dict, cwd: str) -> list:
-    """User layer (CODEX_HOME, else HOME/.codex) plus every `.codex/rules` from cwd upward:
-    a superset of the project layers codex may load (untrusted ones included, fail-closed)."""
+    """User layer (CODEX_HOME, else HOME/.codex), declared launcher homes, and every
+    `.codex/rules` from cwd upward: a superset of the project layers codex may load."""
     home = env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
-    dirs = [Path(home) / "rules"]
+    dirs = [Path(home) / "rules"] + [Path(h) / "rules" for h in _extra_codex_homes()]
     start = Path(cwd).resolve()
     dirs += [d / ".codex" / "rules" for d in (start, *start.parents)]
     return dirs
 
 
+def _read_regular_rules_file(path: Path):
+    """Return the text of a regular, non-symlink file, or None when codex would not load the
+    entry (symlink, FIFO, device, directory). Never blocks on special files; bounded size."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None   # codex skips entries whose own type is not a regular file
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=True) as fh:
+            fd = None
+            data = fh.read(_MAX_RULES_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(data) > _MAX_RULES_BYTES:
+        raise ValueError("too large")
+    return data.decode("utf-8")
+
+
 def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
     """`--ignore-rules` drops user and project rules WHOLESALE, restrictive ones included. Refuse
-    to delegate when any inherited rule is not a plain `allow` (or cannot be read), so a saved
-    denial is never silently lost. Allow-only files are safe to drop: they only grant."""
+    to delegate unless every inherited rules file is provably allow-only under the strict
+    grammar above, so a saved denial is never silently lost. Allow rules only grant."""
     offenders = []
     for d in _codex_rules_dirs(env, cwd):
         if not d.exists():
@@ -165,18 +208,24 @@ def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
                 continue
             path = d / name
             try:
-                text = path.read_text(encoding="utf-8")
+                text = _read_regular_rules_file(path)
+            except ValueError as exc:
+                offenders.append(f"{path} ({exc})")
+                continue
             except (OSError, UnicodeDecodeError) as exc:
                 offenders.append(f"{path} (unreadable: {exc.__class__.__name__})")
                 continue
-            decisions = [m.group(1) for m in _RULE_DECISION_KWARG.finditer(text)]
-            if _RESTRICTIVE_LITERAL.search(text) or any(v not in ('"allow"', "'allow'") for v in decisions):
+            if text is None:
+                continue
+            if not all(_ALLOW_RULE_LINE.fullmatch(line) or _COMMENT_OR_BLANK.fullmatch(line)
+                       for line in text.splitlines()):
                 offenders.append(str(path))
     if offenders:
         raise DelegateError(
-            "codex delegation runs with --ignore-rules, which would drop these non-allow "
-            "execpolicy rules: " + ", ".join(offenders) + ". Move the restrictions to managed "
-            "requirements policy (kept under --ignore-rules) or remove them, then retry.")
+            "codex delegation runs with --ignore-rules, which drops user and project execpolicy "
+            "rules; these files are not provably allow-only (one plain prefix_rule per line): "
+            + ", ".join(offenders) + ". Move restrictions to managed requirements policy "
+            "(kept under --ignore-rules) or remove them, then retry.")
 
 
 def build_argv(target: str, task: str, *, write: bool = False, model=None) -> list:
