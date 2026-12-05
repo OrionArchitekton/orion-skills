@@ -38,7 +38,7 @@ Pick one deliberate composition instead of centered stacks or generic 3-card row
 
 ## AI-Slop Calibration and UX Microcopy
 
-Reject default AI clusters unless the brief explicitly requests them:
+Reject default AI clusters unless the brief explicitly requests them. Record each explicitly requested cluster in `DESIGN.md` during Stage 3 so the Stage 6 `web-render-reviewer` can honor it; an unrecorded request is reviewed as a default tell:
 
 - **Default palette and chrome tells:** Reject unbriefed `#F4F1EA` warm-cream backgrounds paired with `#D97757` / `#C45C26` terracotta accents, middle-dot metadata chains (`A · B · C`), tracked uppercase eyebrow tags (`WORD - fragment`), and appending trailing arrows (`->`) to every link or CTA.
 - **True-sequence numbering:** Reserve numeric step markers (`01 / 02 / 03`) strictly for chronological steps or ordered pipelines; keep unordered feature and problem blocks unnumbered.

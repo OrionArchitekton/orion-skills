@@ -24,7 +24,7 @@ Map W3C DTCG tokens (`tokens/brand.tokens.json`) to CSS custom properties so sha
 
 Every frontend PR should include fast deterministic unit checks before running `orion-web-capture`:
 
-1. `tsc --noEmit` passes cleanly after component/module edits in projects with a `tsconfig.json` (JavaScript-only projects run the repo's declared lint and build checks instead), with React 19 Compiler code omitting manual `useMemo`/`useCallback` micro-optimizations.
+1. `tsc --noEmit` passes cleanly after component/module edits in projects with a `tsconfig.json` (when the root config only lists project `references`, `tsc -b` or `tsc --noEmit -p <app config>` must cover the config that contains the edited files; JavaScript-only projects run the repo's declared lint and build checks instead), with React 19 Compiler code omitting manual `useMemo`/`useCallback` micro-optimizations.
 2. `colorjs.io` token contrast test asserting `>= 4.5:1` normal / `>= 3.0:1` large across all brand surface pairs.
 3. Zero long-dash test scanning built HTML, `<title>`, copy constants, and JSON-LD for `[\u2013\u2014\u2015]`.
 4. `schema-dts` / JSON-LD validation and `@media (prefers-reduced-motion: reduce)` presence check.

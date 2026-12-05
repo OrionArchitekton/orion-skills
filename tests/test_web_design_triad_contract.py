@@ -89,6 +89,8 @@ class WebDesignTriadContractTest(unittest.TestCase):
 
         calibration = _section(text, "AI-Slop Calibration and UX Microcopy")
         self.assertRegex(calibration, r"(?i)reject default ai clusters unless the brief explicitly requests them")
+        # The director records briefed exceptions where the Stage 6 reviewer reads them.
+        self.assertRegex(calibration, r"(?i)record each explicitly requested cluster in `DESIGN\.md`")
 
         # 1. Explicit AI-slop default clusters
         palette = _bold_bullet(calibration, "Default palette and chrome tells")
@@ -130,16 +132,22 @@ class WebDesignTriadContractTest(unittest.TestCase):
         # Typecheck applies to TypeScript projects; JavaScript-only projects get a declared alternative.
         self.assertRegex(item7, r"`tsc --noEmit`[^.]*when the project has a `tsconfig\.json`")
         self.assertRegex(item7, r"(?i)JavaScript-only projects[^.]*declared lint and build")
+        # A references-only root tsconfig must not let edited sources skip the typecheck.
+        self.assertRegex(item7, r"(?i)project `references`[^.]*`tsc -b`[^.]*`tsc --noEmit -p")
 
         checks = _section(ref_text, "Pre-Capture Unit Checks")
         first = re.search(r"^1\. (.*)$", checks, re.MULTILINE)
         self.assertIsNotNone(first)
         self.assertRegex(first.group(1), r"`tsc --noEmit`[^.]*`tsconfig\.json`")
         self.assertRegex(first.group(1), r"(?i)JavaScript-only projects[^.]*declared lint and build")
+        self.assertRegex(first.group(1), r"(?i)project `references`[^.]*`tsc -b`[^.]*`tsc --noEmit -p")
         self.assertRegex(first.group(1), r"React 19 Compiler code omitting manual `useMemo`/`useCallback`")
 
     def test_reviewer_warning_rubric_covers_calibration_tells_and_honors_brief(self):
         reviewer = _read("skills/web-render-reviewer/SKILL.md")
+        # The explicit brief request must reach the reviewer through a named, authoritative input.
+        inputs = _section(reviewer, "Required Bundle Inputs")
+        self.assertRegex(inputs, r"(?i)`DESIGN\.md`[^\n]*authoritative record of explicitly briefed")
         warning = _warning_block(_section(reviewer, "Severity Rubric"))
         tells = re.search(r"^  - Any of the multi-source AI-design tells(.*)$", warning, re.MULTILINE)
         self.assertIsNotNone(tells, "AI-design tells bullet missing from WARNING block")
@@ -154,7 +162,7 @@ class WebDesignTriadContractTest(unittest.TestCase):
             self.assertIn(tell, tells_line)
         self.assertRegex(tells_line, r"single accented, italicized, or recolored word in headline")
         # Reference-derived clusters are exempt only when the brief explicitly requests them.
-        briefed = re.search(r"unless the brief explicitly requests them,(.*)$", tells_line)
+        briefed = re.search(r"unless `DESIGN\.md` records an explicit brief request for them,(.*)$", tells_line)
         self.assertIsNotNone(briefed, "Brief exemption clause missing from AI-design tells")
         exempt = briefed.group(1)
         for token in ("#F4F1EA", "#D97757", "#C45C26"):
