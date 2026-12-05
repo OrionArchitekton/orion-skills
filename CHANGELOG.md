@@ -28,6 +28,10 @@ now contains 32 skills.
   read-only delegation write or network access. Managed requirements policy
   still applies. Requires a codex CLI whose `exec` accepts `--ignore-rules`
   (0.172.0 and 0.174.0 do; 0.104.0 does not); older CLIs now fail closed.
+  Because the flag also drops restrictive rules, codex delegation now refuses
+  to start when a user or project rules file holds a `forbidden`, `prompt` or
+  `deny` decision, a computed decision, or cannot be read; move those
+  restrictions to managed requirements policy.
 
 ### Added
 

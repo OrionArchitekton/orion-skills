@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -130,6 +131,54 @@ def _assert_no_bypass(argv: list) -> list:
     return argv
 
 
+# Every `decision=` in an inherited codex .rules file must be the literal "allow"; any quoted
+# restrictive decision word anywhere (positional or keyword) also counts as restrictive.
+_RULE_DECISION_KWARG = re.compile(r"\bdecision\s*=\s*(\"[^\"\n]*\"|'[^'\n]*'|[^\s,)]+)")
+_RESTRICTIVE_LITERAL = re.compile(r"[\"'](?:forbidden|prompt|deny)[\"']")
+
+
+def _codex_rules_dirs(env: dict, cwd: str) -> list:
+    """User layer (CODEX_HOME, else HOME/.codex) plus every `.codex/rules` from cwd upward:
+    a superset of the project layers codex may load (untrusted ones included, fail-closed)."""
+    home = env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
+    dirs = [Path(home) / "rules"]
+    start = Path(cwd).resolve()
+    dirs += [d / ".codex" / "rules" for d in (start, *start.parents)]
+    return dirs
+
+
+def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
+    """`--ignore-rules` drops user and project rules WHOLESALE, restrictive ones included. Refuse
+    to delegate when any inherited rule is not a plain `allow` (or cannot be read), so a saved
+    denial is never silently lost. Allow-only files are safe to drop: they only grant."""
+    offenders = []
+    for d in _codex_rules_dirs(env, cwd):
+        if not d.exists():
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError as exc:
+            offenders.append(f"{d} (unreadable: {exc.__class__.__name__})")
+            continue
+        for name in names:
+            if not name.endswith(".rules"):
+                continue
+            path = d / name
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                offenders.append(f"{path} (unreadable: {exc.__class__.__name__})")
+                continue
+            decisions = [m.group(1) for m in _RULE_DECISION_KWARG.finditer(text)]
+            if _RESTRICTIVE_LITERAL.search(text) or any(v not in ('"allow"', "'allow'") for v in decisions):
+                offenders.append(str(path))
+    if offenders:
+        raise DelegateError(
+            "codex delegation runs with --ignore-rules, which would drop these non-allow "
+            "execpolicy rules: " + ", ".join(offenders) + ". Move the restrictions to managed "
+            "requirements policy (kept under --ignore-rules) or remove them, then retry.")
+
+
 def build_argv(target: str, task: str, *, write: bool = False, model=None) -> list:
     """Build the child CLI argv for a spawned target. gemma is HTTP, not argv."""
     if target not in TARGETS:
@@ -233,6 +282,8 @@ def dispatch(target: str, task: str, *, write: bool = False, model=None, timeout
 
     argv = build_argv(target, task, write=write, model=model)
     env = scrub_env(target)
+    if target == "codex":
+        assert_codex_rules_preservable(env, os.getcwd())
     # Recheck this exact launcher, without reselecting PATH, after argv/env setup.
     _validate_cli(argv[0])
     try:

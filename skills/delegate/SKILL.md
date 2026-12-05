@@ -71,6 +71,10 @@ delegate.fanout([
   Codex runs a command matched by an explicit `allow` rule outside the sandbox without prompting,
   so an approval saved in an interactive session must not lift a delegated run. Managed
   requirements policy still applies. A codex CLI without the flag rejects the argv (fail-closed).
+  The flag drops restrictive rules too, so before spawning codex the delegate scans the user rules
+  (`$CODEX_HOME/rules`, else `~/.codex/rules`) and every `.codex/rules` from the working directory
+  upward, and refuses to run if any file holds a non-`allow` decision, a computed decision, or
+  cannot be read. Move such restrictions to managed requirements policy to keep delegating.
   Opt-in live check: `DELEGATE_LIVE_CANARY=1 DELEGATE_LIVE_CANARY_AUTH=<auth.json> python -m pytest
   tests/test_delegate_exec_policy_isolation.py` (spends a little model quota).
 - codex stdin is `/dev/null` (guards the >=0.120 non-TTY exec deadlock).
