@@ -32,6 +32,8 @@ class DelegateResolutionTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {
             'PATH': str(self.install), 'HOME': str(self.root / 'home'),
             'LANG': 'C.UTF-8',
+            # Fixture launchers are scripts; declare the home they use (the default one).
+            'DELEGATE_EXTRA_CODEX_HOMES': str(self.root / 'home' / '.codex'),
         }, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -188,7 +190,7 @@ class DelegateResolutionTest(unittest.TestCase):
                     recorded = json.loads(self.marker.read_text())
                     if style != 'shim':
                         self.assertEqual(recorded['argv'][0], str(launcher))
-                    self.assertEqual(recorded['argv'][1:], ['exec', '-s', 'read-only', '-c',
+                    self.assertEqual(recorded['argv'][1:], ['exec', '--ignore-rules', '-s', 'read-only', '-c',
                                                             'approval_policy="never"', 'harmless fixture'])
                     self.assertEqual(recorded['stdin'], '')
                     self.marker.unlink()
@@ -230,7 +232,7 @@ class DelegateResolutionTest(unittest.TestCase):
         codex = delegate.dispatch('codex', 'two words', write=True, model='fixture-model')
         self.assertTrue(codex['ok'])
         data = json.loads(self.marker.read_text())
-        self.assertEqual(data['argv'][1:], ['exec', '-s', 'workspace-write', '-c', 'approval_policy="never"',
+        self.assertEqual(data['argv'][1:], ['exec', '--ignore-rules', '-s', 'workspace-write', '-c', 'approval_policy="never"',
                                             '-m', 'fixture-model', 'two words'])
         self.assertEqual(set(data['env']), {'PATH', 'HOME', 'LANG'})
         grok = delegate.dispatch('grok', 'two words')

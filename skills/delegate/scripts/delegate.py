@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -130,6 +131,128 @@ def _assert_no_bypass(argv: list) -> list:
     return argv
 
 
+# Strict allow-only grammar for inherited codex .rules files. Codex evaluates them as Starlark,
+# so anything a line-level parser cannot PROVE to be a plain allow rule is treated as possibly
+# restrictive and refuses the delegation (fail-closed). Accepted, one rule per line:
+#   prefix_rule(pattern=[<str>, ...]) / (..., decision="allow") / (..., justification=<str>)
+# plus blank lines and `#` comments. Strings are plain single- or double-quoted literals.
+_STR = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+_ALLOW_RULE_LINE = re.compile(
+    r"\s*prefix_rule\(\s*pattern\s*=\s*\[\s*" + _STR + r"(?:\s*,\s*" + _STR + r")*\s*\]"
+    r"(?:\s*,\s*decision\s*=\s*(?:\"allow\"|'allow'))?"
+    r"(?:\s*,\s*justification\s*=\s*" + _STR + r")?"
+    r"\s*\)\s*(?:#[^\n]*)?"
+    r"|\s*network_rule\(\s*host\s*=\s*" + _STR + r"\s*,\s*protocol\s*=\s*" + _STR +
+    r"\s*,\s*decision\s*=\s*(?:\"allow\"|'allow')"
+    r"(?:\s*,\s*justification\s*=\s*" + _STR + r")?\s*\)\s*(?:#[^\n]*)?")
+_COMMENT_OR_BLANK = re.compile(r"\s*(?:#[^\n]*)?")
+_MAX_RULES_BYTES = 4 * 1024 * 1024   # per file; larger files fail closed
+
+
+def _extra_codex_homes() -> list:
+    """Operator-declared homes for launchers that remap CODEX_HOME before starting codex
+    (os.pathsep-separated DELEGATE_EXTRA_CODEX_HOMES); their rules are scanned too."""
+    raw = os.environ.get("DELEGATE_EXTRA_CODEX_HOMES", "")
+    return [p for p in raw.split(os.pathsep) if p]
+
+
+# Leading bytes of native executable images (ELF, Mach-O thin and fat, PE). Anything else, a
+# `#!` script or a Windows .cmd shim included, is a wrapper that may set CODEX_HOME itself.
+_NATIVE_IMAGE_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+                       b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"MZ")
+
+
+def assert_codex_home_established(launcher: str) -> None:
+    """The rules preflight scans only homes it can see. A wrapper launcher can point codex at
+    another CODEX_HOME after the preflight, hiding that home's rules from it. Proceed only when
+    the launcher is a native executable (codex itself) or the operator has declared the
+    launcher's effective home(s) in DELEGATE_EXTRA_CODEX_HOMES; otherwise fail closed."""
+    if _extra_codex_homes():
+        return
+    try:
+        with open(os.path.realpath(launcher), "rb") as fh:
+            head = fh.read(4)
+    except OSError as exc:
+        raise DelegateError("codex launcher could not be read to establish its CODEX_HOME") from exc
+    if not head.startswith(_NATIVE_IMAGE_MAGIC):
+        raise DelegateError(
+            "the codex launcher is a wrapper, not the native codex executable, so the CODEX_HOME "
+            "it uses cannot be established; set DELEGATE_EXTRA_CODEX_HOMES to the home(s) it "
+            "uses (for a wrapper that does not remap CODEX_HOME, the default ~/.codex), then retry.")
+
+
+def _codex_rules_dirs(env: dict, cwd: str) -> list:
+    """User layer (CODEX_HOME, else HOME/.codex), declared launcher homes, and every
+    `.codex/rules` from cwd upward: a superset of the project layers codex may load."""
+    home = env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
+    dirs = [Path(home) / "rules"] + [Path(h) / "rules" for h in _extra_codex_homes()]
+    start = Path(cwd).resolve()
+    dirs += [d / ".codex" / "rules" for d in (start, *start.parents)]
+    return dirs
+
+
+def _read_regular_rules_file(path: Path):
+    """Return the text of a regular, non-symlink file, or None when codex would not load the
+    entry (symlink, FIFO, device, directory). Never blocks on special files; bounded size."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None   # codex skips entries whose own type is not a regular file
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=True) as fh:
+            fd = None
+            data = fh.read(_MAX_RULES_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(data) > _MAX_RULES_BYTES:
+        raise ValueError("too large")
+    return data.decode("utf-8")
+
+
+def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
+    """`--ignore-rules` drops user and project rules WHOLESALE, restrictive ones included. Refuse
+    to delegate unless every inherited rules file is provably allow-only under the strict
+    grammar above, so a saved denial is never silently lost. Allow rules only grant."""
+    offenders = []
+    for d in _codex_rules_dirs(env, cwd):
+        if not d.exists():
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError as exc:
+            offenders.append(f"{d} (unreadable: {exc.__class__.__name__})")
+            continue
+        for name in names:
+            if not name.endswith(".rules"):
+                continue
+            path = d / name
+            try:
+                text = _read_regular_rules_file(path)
+            except ValueError as exc:
+                offenders.append(f"{path} ({exc})")
+                continue
+            except (OSError, UnicodeDecodeError) as exc:
+                offenders.append(f"{path} (unreadable: {exc.__class__.__name__})")
+                continue
+            if text is None:
+                continue
+            if not all(_ALLOW_RULE_LINE.fullmatch(line) or _COMMENT_OR_BLANK.fullmatch(line)
+                       for line in text.splitlines()):
+                offenders.append(str(path))
+    if offenders:
+        raise DelegateError(
+            "codex delegation runs with --ignore-rules, which drops user and project execpolicy "
+            "rules; these files are not provably allow-only (one plain prefix_rule per line): "
+            + ", ".join(offenders) + ". Move restrictions to managed requirements policy "
+            "(kept under --ignore-rules) or remove them, then retry.")
+
+
 def build_argv(target: str, task: str, *, write: bool = False, model=None) -> list:
     """Build the child CLI argv for a spawned target. gemma is HTTP, not argv."""
     if target not in TARGETS:
@@ -144,7 +267,11 @@ def build_argv(target: str, task: str, *, write: bool = False, model=None) -> li
         sandbox = "workspace-write" if write else "read-only"
         # Explicit sandbox + approval policy after `exec` so the run never inherits the user's
         # codex config (whose defaults can be danger-full-access). workspace-write only on --write.
-        argv = [cli, "exec", "-s", sandbox, "-c", 'approval_policy="never"']
+        # --ignore-rules: codex runs a command matched by an explicit `allow` execpolicy rule
+        # OUTSIDE the sandbox, so a rule saved in an earlier interactive session would lift a
+        # read-only delegation. Skip user and project .rules files; managed requirements policy
+        # still applies. Fail-closed on a codex too old to know the flag (it rejects the argv).
+        argv = [cli, "exec", "--ignore-rules", "-s", sandbox, "-c", 'approval_policy="never"']
         if model:
             argv += ["-m", model]
         argv.append(task)
@@ -229,6 +356,9 @@ def dispatch(target: str, task: str, *, write: bool = False, model=None, timeout
 
     argv = build_argv(target, task, write=write, model=model)
     env = scrub_env(target)
+    if target == "codex":
+        assert_codex_rules_preservable(env, os.getcwd())
+        assert_codex_home_established(argv[0])
     # Recheck this exact launcher, without reselecting PATH, after argv/env setup.
     _validate_cli(argv[0])
     try:

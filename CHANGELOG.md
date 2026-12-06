@@ -21,6 +21,20 @@ now contains 32 skills.
   to an in-workspace target does not migrate it). See
   `docs/runbooks/delegate-executable-selection.md` for the fixture compatibility
   matrix, migration and unqualified native-platform boundaries.
+- Delegate passes `--ignore-rules` to `codex exec`, so user and project
+  execpolicy `.rules` files no longer apply to delegated runs. Codex runs a
+  command matched by an explicit `allow` rule outside the sandbox without
+  prompting, so a rule saved in an earlier interactive session could give a
+  read-only delegation write or network access. Managed requirements policy
+  still applies. Requires a codex CLI whose `exec` accepts `--ignore-rules`
+  (0.172.0 and 0.174.0 do; 0.104.0 does not); older CLIs now fail closed.
+  Because the flag also drops restrictive rules, codex delegation now refuses
+  to start unless every user and project rules file is provably allow-only
+  (one plain allow rule per line); restrictive, computed or unparseable rules,
+  unreadable files and files over 4 MiB fail closed. Move restrictions to
+  managed requirements policy. A launcher that is not the native codex
+  executable (a script or shim) may remap `CODEX_HOME`, so delegation refuses
+  it unless `DELEGATE_EXTRA_CODEX_HOMES` declares the home(s) it uses.
 
 ### Added
 
