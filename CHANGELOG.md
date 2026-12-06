@@ -32,8 +32,9 @@ now contains 32 skills.
   to start unless every user and project rules file is provably allow-only
   (one plain allow rule per line); restrictive, computed or unparseable rules,
   unreadable files and files over 4 MiB fail closed. Move restrictions to
-  managed requirements policy. Launchers that remap `CODEX_HOME` can declare
-  the effective home in `DELEGATE_EXTRA_CODEX_HOMES`.
+  managed requirements policy. A launcher that is not the native codex
+  executable (a script or shim) may remap `CODEX_HOME`, so delegation refuses
+  it unless `DELEGATE_EXTRA_CODEX_HOMES` declares the home(s) it uses.
 
 ### Added
 

@@ -182,6 +182,77 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class LauncherHomeMustBeEstablishedTest(unittest.TestCase):
+    """The preflight can only scan homes it knows. A wrapper launcher may set CODEX_HOME itself
+    before starting codex, so dispatch refuses unless that effective home is established: the
+    launcher is a native codex executable, or the operator declared the launcher's home(s)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='delegate-launcher-home-')
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.home = root / 'home'
+        (self.home / '.codex' / 'rules').mkdir(parents=True)
+        self.cwd = root / 'project'
+        self.cwd.mkdir()
+        self.env = {'HOME': str(self.home), 'PATH': '/usr/bin'}
+        self.remapped = root / 'launcher-home'
+        (self.remapped / 'rules').mkdir(parents=True)
+        (self.remapped / 'rules' / 'default.rules').write_text(
+            'prefix_rule(pattern=["git", "push"], decision="forbidden")\n')
+        bindir = root / 'bin'
+        bindir.mkdir()
+        self.wrapper = bindir / 'codex'
+        self.wrapper.write_text('#!/bin/sh\nCODEX_HOME=' + shlex.quote(str(self.remapped)) +
+                                ' exec /nonexistent/codex "$@"\n')
+        self.wrapper.chmod(0o755)
+        self.native = root / 'native' / 'codex'
+        self.native.parent.mkdir()
+        self.native.write_bytes(b'\x7fELF' + b'\0' * 60)
+        self.native.chmod(0o755)
+        saved = mock.patch.dict(os.environ)
+        saved.start()
+        self.addCleanup(saved.stop)
+        os.environ.pop('DELEGATE_EXTRA_CODEX_HOMES', None)
+
+    def dispatch(self, launcher, extra_env=None):
+        with mock.patch.object(delegate, 'resolve_cli', return_value=str(launcher)), \
+                mock.patch.object(delegate, '_validate_cli', return_value=str(launcher)), \
+                mock.patch.object(delegate, 'scrub_env', return_value=dict(self.env)), \
+                mock.patch.object(delegate.os, 'getcwd', return_value=str(self.cwd)), \
+                mock.patch.dict(os.environ, extra_env or {}), \
+                mock.patch.object(delegate.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, 'ok')
+            try:
+                delegate.dispatch('codex', 'harmless fixture')
+            finally:
+                self.spawned = run.called
+
+    def test_undeclared_wrapper_launcher_refuses_before_spawning(self):
+        with self.assertRaisesRegex(delegate.DelegateError, 'DELEGATE_EXTRA_CODEX_HOMES'):
+            self.dispatch(self.wrapper)
+        self.assertFalse(self.spawned)
+
+    def test_declared_wrapper_home_is_scanned_and_its_denial_refuses(self):
+        with self.assertRaisesRegex(delegate.DelegateError, 'launcher-home'):
+            self.dispatch(self.wrapper, {'DELEGATE_EXTRA_CODEX_HOMES': str(self.remapped)})
+        self.assertFalse(self.spawned)
+
+    def test_declared_clean_wrapper_home_spawns(self):
+        clean = Path(self.temp.name) / 'clean-home'
+        self.dispatch(self.wrapper, {'DELEGATE_EXTRA_CODEX_HOMES': str(clean)})
+        self.assertTrue(self.spawned)
+
+    def test_native_launcher_spawns_without_declaration(self):
+        self.dispatch(self.native)
+        self.assertTrue(self.spawned)
+
+    def test_unreadable_launcher_fails_closed(self):
+        with self.assertRaises(delegate.DelegateError):
+            self.dispatch(Path(self.temp.name) / 'missing' / 'codex')
+        self.assertFalse(self.spawned)
+
+
 LIVE = os.environ.get('DELEGATE_LIVE_CANARY') == '1'
 SANDBOX_DENIALS = ('Read-only file system', 'Permission denied', 'Operation not permitted')
 

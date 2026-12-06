@@ -78,9 +78,11 @@ delegate.fanout([
   `network_rule(..., decision="allow")` per line, plus comments. Anything else (restrictive or
   computed decisions, multi-line calls, other statements), an unreadable file, or a file over
   4 MiB fails closed. Symlinked and special entries are skipped, as codex skips them. Move
-  restrictions to managed requirements policy to keep delegating. If your `codex` launcher remaps
-  `CODEX_HOME`, list the effective home(s) in `DELEGATE_EXTRA_CODEX_HOMES` (path-separated) so
-  their rules are scanned too.
+  restrictions to managed requirements policy to keep delegating. A launcher that is not the
+  native codex executable (a shell script, a Node.js launcher or another shim) may set
+  `CODEX_HOME` itself, so the delegate refuses it unless `DELEGATE_EXTRA_CODEX_HOMES`
+  (path-separated) lists the home(s) it uses; their rules are scanned too. For a wrapper that does
+  not remap `CODEX_HOME`, list the default `~/.codex`.
   Opt-in live check: `DELEGATE_LIVE_CANARY=1 DELEGATE_LIVE_CANARY_AUTH=<auth.json> python -m pytest
   tests/test_delegate_exec_policy_isolation.py` (spends a little model quota).
 - codex stdin is `/dev/null` (guards the >=0.120 non-TTY exec deadlock).

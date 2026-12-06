@@ -156,6 +156,31 @@ def _extra_codex_homes() -> list:
     return [p for p in raw.split(os.pathsep) if p]
 
 
+# Leading bytes of native executable images (ELF, Mach-O thin and fat, PE). Anything else, a
+# `#!` script or a Windows .cmd shim included, is a wrapper that may set CODEX_HOME itself.
+_NATIVE_IMAGE_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+                       b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"MZ")
+
+
+def assert_codex_home_established(launcher: str) -> None:
+    """The rules preflight scans only homes it can see. A wrapper launcher can point codex at
+    another CODEX_HOME after the preflight, hiding that home's rules from it. Proceed only when
+    the launcher is a native executable (codex itself) or the operator has declared the
+    launcher's effective home(s) in DELEGATE_EXTRA_CODEX_HOMES; otherwise fail closed."""
+    if _extra_codex_homes():
+        return
+    try:
+        with open(os.path.realpath(launcher), "rb") as fh:
+            head = fh.read(4)
+    except OSError as exc:
+        raise DelegateError("codex launcher could not be read to establish its CODEX_HOME") from exc
+    if not head.startswith(_NATIVE_IMAGE_MAGIC):
+        raise DelegateError(
+            "the codex launcher is a wrapper, not the native codex executable, so the CODEX_HOME "
+            "it uses cannot be established; set DELEGATE_EXTRA_CODEX_HOMES to the home(s) it "
+            "uses (for a wrapper that does not remap CODEX_HOME, the default ~/.codex), then retry.")
+
+
 def _codex_rules_dirs(env: dict, cwd: str) -> list:
     """User layer (CODEX_HOME, else HOME/.codex), declared launcher homes, and every
     `.codex/rules` from cwd upward: a superset of the project layers codex may load."""
@@ -333,6 +358,7 @@ def dispatch(target: str, task: str, *, write: bool = False, model=None, timeout
     env = scrub_env(target)
     if target == "codex":
         assert_codex_rules_preservable(env, os.getcwd())
+        assert_codex_home_established(argv[0])
     # Recheck this exact launcher, without reselecting PATH, after argv/env setup.
     _validate_cli(argv[0])
     try:

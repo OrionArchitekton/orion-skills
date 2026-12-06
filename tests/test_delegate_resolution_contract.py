@@ -32,6 +32,8 @@ class DelegateResolutionTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {
             'PATH': str(self.install), 'HOME': str(self.root / 'home'),
             'LANG': 'C.UTF-8',
+            # Fixture launchers are scripts; declare the home they use (the default one).
+            'DELEGATE_EXTRA_CODEX_HOMES': str(self.root / 'home' / '.codex'),
         }, clear=True)
         env.start()
         self.addCleanup(env.stop)
