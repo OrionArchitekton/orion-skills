@@ -51,6 +51,13 @@ class CodexIgnoresInheritedRulesTest(unittest.TestCase):
         self.assertLess(argv.index('exec'), argv.index('--ignore-rules'))
         self.assertLess(argv.index('--ignore-rules'), len(argv) - 1)
 
+    def test_codex_is_pinned_to_the_scanned_working_root(self):
+        # A launcher that changes directory before exec must not move codex's project
+        # layers away from the directory the rules preflight scanned.
+        argv = codex_argv(cwd='/opt/fixture/work')
+        self.assertEqual(argv[argv.index('-C') + 1], '/opt/fixture/work')
+        self.assertLess(argv.index('-C'), len(argv) - 1)
+
     def test_grok_argv_is_unchanged(self):
         with mock.patch.object(delegate, 'resolve_cli', return_value='/opt/fixture/bin/grok'):
             argv = delegate.build_argv('grok', 'harmless fixture')
@@ -65,16 +72,15 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='delegate-rules-preflight-')
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        self.home = root / 'home'
-        self.user_rules = self.home / '.codex' / 'rules'
+        self.codex_home = root / 'declared-codex-home'
+        self.user_rules = self.codex_home / 'rules'
         self.user_rules.mkdir(parents=True)
         self.project = root / 'project'
         self.cwd = self.project / 'sub'
         self.cwd.mkdir(parents=True)
-        self.env = {'HOME': str(self.home), 'PATH': '/usr/bin'}
 
-    def check(self, env=None):
-        delegate.assert_codex_rules_preservable(self.env if env is None else env, str(self.cwd))
+    def check(self, codex_home=None):
+        delegate.assert_codex_rules_preservable(str(codex_home or self.codex_home), str(self.cwd))
 
     def write(self, directory, text, name='default.rules'):
         directory.mkdir(parents=True, exist_ok=True)
@@ -111,12 +117,25 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
                 with self.assertRaises(delegate.DelegateError):
                     self.check()
 
-    def test_codex_home_env_is_the_user_layer(self):
+    def test_declared_home_is_the_user_layer(self):
         alt = Path(self.temp.name) / 'alt-codex-home'
         self.write(alt / 'rules', 'prefix_rule(pattern=["git"], decision="forbidden")\n')
-        self.check()  # HOME/.codex is clean
-        with self.assertRaises(delegate.DelegateError):
-            self.check(dict(self.env, CODEX_HOME=str(alt)))
+        self.check()  # the default declared home is clean
+        with self.assertRaisesRegex(delegate.DelegateError, 'alt-codex-home'):
+            self.check(alt)
+
+    def test_inaccessible_rules_dir_fails_closed(self):
+        # Path.exists() reports False on PermissionError in newer Pythons; a rules dir that
+        # cannot be inspected must refuse, never read as absent.
+        real_stat = delegate.os.stat
+
+        def stat(path, *args, **kwargs):
+            if Path(path) == self.user_rules:
+                raise PermissionError('fixture')
+            return real_stat(path, *args, **kwargs)
+        with mock.patch.object(delegate.os, 'stat', side_effect=stat):
+            with self.assertRaisesRegex(delegate.DelegateError, 'unreadable'):
+                self.check()
 
     def test_unreadable_rules_fail_closed(self):
         self.write(self.user_rules, 'prefix_rule(pattern=["ls"], decision="allow")\n')
@@ -162,19 +181,11 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
         with self.assertRaisesRegex(delegate.DelegateError, 'too large'):
             self.check()
 
-    def test_extra_codex_homes_cover_launchers_that_remap_codex_home(self):
-        remapped = Path(self.temp.name) / 'launcher-home'
-        self.write(remapped / 'rules', 'prefix_rule(pattern=["git"], decision="forbidden")\n')
-        self.check()
-        with mock.patch.dict(os.environ, {'DELEGATE_EXTRA_CODEX_HOMES': str(remapped)}):
-            with self.assertRaisesRegex(delegate.DelegateError, 'launcher-home'):
-                self.check()
-
     def test_dispatch_refuses_before_spawning(self):
         self.write(self.user_rules, 'prefix_rule(pattern=["git"], decision="forbidden")\n')
         with mock.patch.object(delegate, 'resolve_cli', return_value=FAKE_CLI), \
                 mock.patch.object(delegate, '_validate_cli', return_value=FAKE_CLI), \
-                mock.patch.object(delegate, 'scrub_env', return_value=dict(self.env)), \
+                mock.patch.dict(os.environ, {'DELEGATE_CODEX_HOME': str(self.codex_home)}), \
                 mock.patch.object(delegate.os, 'getcwd', return_value=str(self.cwd)), \
                 mock.patch.object(delegate.subprocess, 'run') as run:
             with self.assertRaises(delegate.DelegateError):
@@ -182,13 +193,14 @@ class RestrictiveRulesFailClosedTest(unittest.TestCase):
             run.assert_not_called()
 
 
-class LauncherHomeMustBeEstablishedTest(unittest.TestCase):
-    """The preflight can only scan homes it knows. A wrapper launcher may set CODEX_HOME itself
-    before starting codex, so dispatch refuses unless that effective home is established: the
-    launcher is a native codex executable, or the operator declared the launcher's home(s)."""
+class DeclaredCodexHomeTest(unittest.TestCase):
+    """The rules preflight can only scan a home it knows, and no launcher inspection can prove
+    which CODEX_HOME a launcher will use (a native shim can remap it as easily as a script).
+    So the operator always declares it in DELEGATE_CODEX_HOME: dispatch refuses without that
+    declaration, scans exactly that home, and starts codex with CODEX_HOME set to it."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='delegate-launcher-home-')
+        self.temp = tempfile.TemporaryDirectory(prefix='delegate-declared-home-')
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
         self.home = root / 'home'
@@ -196,16 +208,12 @@ class LauncherHomeMustBeEstablishedTest(unittest.TestCase):
         self.cwd = root / 'project'
         self.cwd.mkdir()
         self.env = {'HOME': str(self.home), 'PATH': '/usr/bin'}
-        self.remapped = root / 'launcher-home'
-        (self.remapped / 'rules').mkdir(parents=True)
-        (self.remapped / 'rules' / 'default.rules').write_text(
+        self.declared = root / 'declared-home'
+        (self.declared / 'rules').mkdir(parents=True)
+        self.denying = root / 'denying-home'
+        (self.denying / 'rules').mkdir(parents=True)
+        (self.denying / 'rules' / 'default.rules').write_text(
             'prefix_rule(pattern=["git", "push"], decision="forbidden")\n')
-        bindir = root / 'bin'
-        bindir.mkdir()
-        self.wrapper = bindir / 'codex'
-        self.wrapper.write_text('#!/bin/sh\nCODEX_HOME=' + shlex.quote(str(self.remapped)) +
-                                ' exec /nonexistent/codex "$@"\n')
-        self.wrapper.chmod(0o755)
         self.native = root / 'native' / 'codex'
         self.native.parent.mkdir()
         self.native.write_bytes(b'\x7fELF' + b'\0' * 60)
@@ -213,11 +221,13 @@ class LauncherHomeMustBeEstablishedTest(unittest.TestCase):
         saved = mock.patch.dict(os.environ)
         saved.start()
         self.addCleanup(saved.stop)
-        os.environ.pop('DELEGATE_EXTRA_CODEX_HOMES', None)
+        for key in ('DELEGATE_CODEX_HOME', 'DELEGATE_EXTRA_CODEX_HOMES', 'CODEX_HOME'):
+            os.environ.pop(key, None)
 
-    def dispatch(self, launcher, extra_env=None):
-        with mock.patch.object(delegate, 'resolve_cli', return_value=str(launcher)), \
-                mock.patch.object(delegate, '_validate_cli', return_value=str(launcher)), \
+    def dispatch(self, extra_env=None):
+        self.run_call = None
+        with mock.patch.object(delegate, 'resolve_cli', return_value=str(self.native)), \
+                mock.patch.object(delegate, '_validate_cli', return_value=str(self.native)), \
                 mock.patch.object(delegate, 'scrub_env', return_value=dict(self.env)), \
                 mock.patch.object(delegate.os, 'getcwd', return_value=str(self.cwd)), \
                 mock.patch.dict(os.environ, extra_env or {}), \
@@ -227,30 +237,43 @@ class LauncherHomeMustBeEstablishedTest(unittest.TestCase):
                 delegate.dispatch('codex', 'harmless fixture')
             finally:
                 self.spawned = run.called
+                self.run_call = run.call_args
 
-    def test_undeclared_wrapper_launcher_refuses_before_spawning(self):
-        with self.assertRaisesRegex(delegate.DelegateError, 'DELEGATE_EXTRA_CODEX_HOMES'):
-            self.dispatch(self.wrapper)
+    def test_undeclared_home_refuses_before_spawning_even_for_a_native_launcher(self):
+        with self.assertRaisesRegex(delegate.DelegateError, 'DELEGATE_CODEX_HOME'):
+            self.dispatch()
         self.assertFalse(self.spawned)
 
-    def test_declared_wrapper_home_is_scanned_and_its_denial_refuses(self):
-        with self.assertRaisesRegex(delegate.DelegateError, 'launcher-home'):
-            self.dispatch(self.wrapper, {'DELEGATE_EXTRA_CODEX_HOMES': str(self.remapped)})
+    def test_ambient_codex_home_is_not_a_declaration(self):
+        with self.assertRaisesRegex(delegate.DelegateError, 'DELEGATE_CODEX_HOME'):
+            self.dispatch({'CODEX_HOME': str(self.declared)})
         self.assertFalse(self.spawned)
 
-    def test_declared_clean_wrapper_home_spawns(self):
-        clean = Path(self.temp.name) / 'clean-home'
-        self.dispatch(self.wrapper, {'DELEGATE_EXTRA_CODEX_HOMES': str(clean)})
+    def test_relative_or_missing_declared_home_refuses(self):
+        for value in ('relative/home', str(Path(self.temp.name) / 'missing-home'), ''):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(delegate.DelegateError, 'DELEGATE_CODEX_HOME'):
+                    self.dispatch({'DELEGATE_CODEX_HOME': value})
+                self.assertFalse(self.spawned)
+
+    def test_declared_home_with_a_denial_refuses(self):
+        with self.assertRaisesRegex(delegate.DelegateError, 'denying-home'):
+            self.dispatch({'DELEGATE_CODEX_HOME': str(self.denying)})
+        self.assertFalse(self.spawned)
+
+    def test_default_home_is_not_scanned_in_place_of_the_declared_one(self):
+        (self.home / '.codex' / 'rules' / 'default.rules').write_text(
+            'prefix_rule(pattern=["rm"], decision="forbidden")\n')
+        self.dispatch({'DELEGATE_CODEX_HOME': str(self.declared)})
         self.assertTrue(self.spawned)
 
-    def test_native_launcher_spawns_without_declaration(self):
-        self.dispatch(self.native)
+    def test_clean_declared_home_spawns_with_codex_home_and_pinned_cwd(self):
+        self.dispatch({'DELEGATE_CODEX_HOME': str(self.declared)})
         self.assertTrue(self.spawned)
-
-    def test_unreadable_launcher_fails_closed(self):
-        with self.assertRaises(delegate.DelegateError):
-            self.dispatch(Path(self.temp.name) / 'missing' / 'codex')
-        self.assertFalse(self.spawned)
+        argv = self.run_call.args[0]
+        env = self.run_call.kwargs['env']
+        self.assertEqual(env['CODEX_HOME'], str(self.declared))
+        self.assertEqual(argv[argv.index('-C') + 1], os.path.realpath(str(self.cwd)))
 
 
 LIVE = os.environ.get('DELEGATE_LIVE_CANARY') == '1'
@@ -330,7 +353,7 @@ class LiveCodexRuleCanaryTest(unittest.TestCase):
 
     def build(self, model):
         with mock.patch.object(delegate, 'resolve_cli', return_value=self.codex):
-            return delegate.build_argv('codex', 'placeholder', model=model)
+            return delegate.build_argv('codex', 'placeholder', model=model, cwd=str(self.work))
 
     def test_saved_allow_rule_cannot_lift_a_read_only_delegation(self):
         model = os.environ.get('DELEGATE_LIVE_CANARY_MODEL') or None

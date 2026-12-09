@@ -72,17 +72,20 @@ delegate.fanout([
   so an approval saved in an interactive session must not lift a delegated run. Managed
   requirements policy still applies. A codex CLI without the flag rejects the argv (fail-closed).
   The flag drops restrictive rules too, so before spawning codex the delegate scans the user rules
-  (`$CODEX_HOME/rules`, else `~/.codex/rules`) and every `.codex/rules` from the working directory
-  upward, and refuses to run unless every regular `.rules` file is provably allow-only: one plain
+  of the declared home (`$DELEGATE_CODEX_HOME/rules`) and every `.codex/rules` from the working
+  directory upward, and refuses to run unless every regular `.rules` file is provably allow-only: one plain
   `prefix_rule(pattern=[...])` (optional `decision="allow"`, `justification=...`) or
   `network_rule(..., decision="allow")` per line, plus comments. Anything else (restrictive or
   computed decisions, multi-line calls, other statements), an unreadable file, or a file over
   4 MiB fails closed. Symlinked and special entries are skipped, as codex skips them. Move
-  restrictions to managed requirements policy to keep delegating. A launcher that is not the
-  native codex executable (a shell script, a Node.js launcher or another shim) may set
-  `CODEX_HOME` itself, so the delegate refuses it unless `DELEGATE_EXTRA_CODEX_HOMES`
-  (path-separated) lists the home(s) it uses; their rules are scanned too. For a wrapper that does
-  not remap `CODEX_HOME`, list the default `~/.codex`.
+  restrictions to managed requirements policy to keep delegating.
+- codex delegation always needs `DELEGATE_CODEX_HOME`: the absolute path of an existing directory
+  that is the `CODEX_HOME` the codex launcher uses (for a plain install, the default `~/.codex`).
+  It is never inferred, and an ambient `CODEX_HOME` does not count: no inspection of a launcher
+  (script, Node.js launcher or native shim) can prove which home it will use. The delegate scans
+  exactly that home, starts codex with `CODEX_HOME` set to it, and passes `-C <cwd>` so codex's
+  project rules come from the directory that was scanned. A launcher that overrides `CODEX_HOME`
+  or the working directory with anything else is outside this contract.
   Opt-in live check: `DELEGATE_LIVE_CANARY=1 DELEGATE_LIVE_CANARY_AUTH=<auth.json> python -m pytest
   tests/test_delegate_exec_policy_isolation.py` (spends a little model quota).
 - codex stdin is `/dev/null` (guards the >=0.120 non-TTY exec deadlock).

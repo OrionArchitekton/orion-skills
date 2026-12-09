@@ -32,9 +32,12 @@ now contains 32 skills.
   to start unless every user and project rules file is provably allow-only
   (one plain allow rule per line); restrictive, computed or unparseable rules,
   unreadable files and files over 4 MiB fail closed. Move restrictions to
-  managed requirements policy. A launcher that is not the native codex
-  executable (a script or shim) may remap `CODEX_HOME`, so delegation refuses
-  it unless `DELEGATE_EXTRA_CODEX_HOMES` declares the home(s) it uses.
+  managed requirements policy. Codex delegation now always requires
+  `DELEGATE_CODEX_HOME`, the absolute path of the `CODEX_HOME` the codex
+  launcher uses; it is never inferred from the launcher. The delegate scans
+  that home, starts codex with `CODEX_HOME` set to it, and pins codex to the
+  scanned working directory with `-C`. Set `DELEGATE_CODEX_HOME` (for a plain
+  install, `~/.codex`) before upgrading.
 
 ### Added
 

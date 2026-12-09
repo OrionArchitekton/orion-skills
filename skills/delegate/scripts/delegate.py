@@ -149,43 +149,35 @@ _COMMENT_OR_BLANK = re.compile(r"\s*(?:#[^\n]*)?")
 _MAX_RULES_BYTES = 4 * 1024 * 1024   # per file; larger files fail closed
 
 
-def _extra_codex_homes() -> list:
-    """Operator-declared homes for launchers that remap CODEX_HOME before starting codex
-    (os.pathsep-separated DELEGATE_EXTRA_CODEX_HOMES); their rules are scanned too."""
-    raw = os.environ.get("DELEGATE_EXTRA_CODEX_HOMES", "")
-    return [p for p in raw.split(os.pathsep) if p]
+def declared_codex_home() -> str:
+    """The operator-declared CODEX_HOME for delegated codex runs (DELEGATE_CODEX_HOME).
 
-
-# Leading bytes of native executable images (ELF, Mach-O thin and fat, PE). Anything else, a
-# `#!` script or a Windows .cmd shim included, is a wrapper that may set CODEX_HOME itself.
-_NATIVE_IMAGE_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
-                       b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"MZ")
-
-
-def assert_codex_home_established(launcher: str) -> None:
-    """The rules preflight scans only homes it can see. A wrapper launcher can point codex at
-    another CODEX_HOME after the preflight, hiding that home's rules from it. Proceed only when
-    the launcher is a native executable (codex itself) or the operator has declared the
-    launcher's effective home(s) in DELEGATE_EXTRA_CODEX_HOMES; otherwise fail closed."""
-    if _extra_codex_homes():
-        return
-    try:
-        with open(os.path.realpath(launcher), "rb") as fh:
-            head = fh.read(4)
-    except OSError as exc:
-        raise DelegateError("codex launcher could not be read to establish its CODEX_HOME") from exc
-    if not head.startswith(_NATIVE_IMAGE_MAGIC):
+    No inspection of the launcher can prove which home it will use: a native shim can remap
+    CODEX_HOME as easily as a script. So the home is always declared, never inferred: it must
+    be an absolute path to an existing directory, the rules preflight scans exactly it, and
+    dispatch starts codex with CODEX_HOME set to it. A launcher that overrides CODEX_HOME with
+    anything else is outside this contract; declare the home it actually uses. Fail-closed."""
+    home = os.environ.get("DELEGATE_CODEX_HOME", "")
+    if not home or not os.path.isabs(home):
         raise DelegateError(
-            "the codex launcher is a wrapper, not the native codex executable, so the CODEX_HOME "
-            "it uses cannot be established; set DELEGATE_EXTRA_CODEX_HOMES to the home(s) it "
-            "uses (for a wrapper that does not remap CODEX_HOME, the default ~/.codex), then retry.")
+            "codex delegation needs DELEGATE_CODEX_HOME: the absolute path of the CODEX_HOME the "
+            "codex launcher uses (for a plain codex install, the default ~/.codex). It is "
+            "never inferred; set it, then retry.")
+    try:
+        is_dir = stat.S_ISDIR(os.stat(home).st_mode)
+    except OSError as exc:
+        raise DelegateError(
+            f"DELEGATE_CODEX_HOME could not be inspected ({exc.__class__.__name__}); "
+            "it must name an existing directory") from exc
+    if not is_dir:
+        raise DelegateError("DELEGATE_CODEX_HOME must name an existing directory")
+    return os.path.normpath(home)
 
 
-def _codex_rules_dirs(env: dict, cwd: str) -> list:
-    """User layer (CODEX_HOME, else HOME/.codex), declared launcher homes, and every
-    `.codex/rules` from cwd upward: a superset of the project layers codex may load."""
-    home = env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
-    dirs = [Path(home) / "rules"] + [Path(h) / "rules" for h in _extra_codex_homes()]
+def _codex_rules_dirs(codex_home: str, cwd: str) -> list:
+    """User layer (the declared CODEX_HOME) and every `.codex/rules` from cwd upward: a
+    superset of the project layers codex may load when pinned to cwd with -C."""
+    dirs = [Path(codex_home) / "rules"]
     start = Path(cwd).resolve()
     dirs += [d / ".codex" / "rules" for d in (start, *start.parents)]
     return dirs
@@ -215,13 +207,18 @@ def _read_regular_rules_file(path: Path):
     return data.decode("utf-8")
 
 
-def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
+def assert_codex_rules_preservable(codex_home: str, cwd: str) -> None:
     """`--ignore-rules` drops user and project rules WHOLESALE, restrictive ones included. Refuse
     to delegate unless every inherited rules file is provably allow-only under the strict
     grammar above, so a saved denial is never silently lost. Allow rules only grant."""
     offenders = []
-    for d in _codex_rules_dirs(env, cwd):
-        if not d.exists():
+    for d in _codex_rules_dirs(codex_home, cwd):
+        try:
+            os.stat(d)   # not Path.exists(): newer Pythons report False on PermissionError
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            offenders.append(f"{d} (unreadable: {exc.__class__.__name__})")
             continue
         try:
             names = sorted(os.listdir(d))
@@ -253,7 +250,7 @@ def assert_codex_rules_preservable(env: dict, cwd: str) -> None:
             "(kept under --ignore-rules) or remove them, then retry.")
 
 
-def build_argv(target: str, task: str, *, write: bool = False, model=None) -> list:
+def build_argv(target: str, task: str, *, write: bool = False, model=None, cwd=None) -> list:
     """Build the child CLI argv for a spawned target. gemma is HTTP, not argv."""
     if target not in TARGETS:
         raise DelegateError(f"unknown delegation target: {target!r} (allowed: {sorted(TARGETS)})")
@@ -271,7 +268,11 @@ def build_argv(target: str, task: str, *, write: bool = False, model=None) -> li
         # OUTSIDE the sandbox, so a rule saved in an earlier interactive session would lift a
         # read-only delegation. Skip user and project .rules files; managed requirements policy
         # still applies. Fail-closed on a codex too old to know the flag (it rejects the argv).
-        argv = [cli, "exec", "--ignore-rules", "-s", sandbox, "-c", 'approval_policy="never"']
+        # -C pins codex's working root (and so its project rules layers) to the directory the
+        # rules preflight scans, even if the launcher changes directory before exec.
+        root = os.path.realpath(cwd or os.getcwd())
+        argv = [cli, "exec", "--ignore-rules", "-C", root, "-s", sandbox,
+                "-c", 'approval_policy="never"']
         if model:
             argv += ["-m", model]
         argv.append(task)
@@ -354,11 +355,13 @@ def dispatch(target: str, task: str, *, write: bool = False, model=None, timeout
     if target == "gemma":
         return _dispatch_gemma(task, model=model, timeout=timeout)
 
-    argv = build_argv(target, task, write=write, model=model)
+    cwd = os.path.realpath(os.getcwd())
+    codex_home = declared_codex_home() if target == "codex" else None
+    argv = build_argv(target, task, write=write, model=model, cwd=cwd)
     env = scrub_env(target)
     if target == "codex":
-        assert_codex_rules_preservable(env, os.getcwd())
-        assert_codex_home_established(argv[0])
+        env["CODEX_HOME"] = codex_home
+        assert_codex_rules_preservable(codex_home, cwd)
     # Recheck this exact launcher, without reselecting PATH, after argv/env setup.
     _validate_cli(argv[0])
     try:
