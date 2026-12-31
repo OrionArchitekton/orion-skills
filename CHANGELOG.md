@@ -11,7 +11,8 @@ an existing skill is a PATCH, and removing or breaking a skill is a MAJOR bump.
 - **reprobe-stale-premise**: the optional helper could answer `confirmed` for
   content that had already changed, when the new content had the same size and was
   written within the same step of the file clock. It now reads the content twice
-  and answers `unknown` (`changed_during_read`) when the two reads differ.
+  and answers `unknown` (`changed_during_read`) when the two reads differ. This is
+  best effort: a part changed after its second read can still go unseen.
 
 ## [1.0.0] - Unreleased (prepared 2026-11-26)
 

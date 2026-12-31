@@ -54,7 +54,8 @@ fail closed. Maximum stdout is 65536 bytes; there is no report-file write flag.
 The helper opens no-follow, nonblocking descriptors, holds directory descriptors,
 checks source metadata before/after reading and re-stats the final name. It reads
 the content twice and compares, because file times move in steps: on some kernels
-a same-size write right after another one leaves size and times as they were. Ancestor
+a same-size write right after another one leaves size and times as they were. This is
+best effort: a part changed after its second read can still go unseen. Ancestor
 name/device/inode/type bindings are rechecked; unrelated siblings above the root
 do not invalidate observations. Root replacement stays unknown. Detected changes
 produce unknown without a partial hash. No source bytes, configuration, Git or
