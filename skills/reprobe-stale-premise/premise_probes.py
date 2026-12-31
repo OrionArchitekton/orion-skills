@@ -30,6 +30,19 @@ def signature(info):
             info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
 
 
+def read_bounded(fd, limit):
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks = []
+    total = 0
+    while total <= limit:
+        chunk = os.read(fd, min(65536, limit + 1 - total))
+        if not chunk:
+            return b''.join(chunks)
+        chunks.append(chunk)
+        total += len(chunk)
+    raise Unavailable('source_too_large')
+
+
 def path_parts(path, absolute=False):
     if not isinstance(path, str) or not path or len(path) > (4096 if absolute else 240):
         raise Unavailable('invalid_path')
@@ -107,17 +120,11 @@ def observe(root, relative, content=True, limit=MAX_FILE):
             if content:
                 if before.st_size > limit:
                     raise Unavailable('source_too_large')
-                chunks = []
-                total = 0
-                while total <= limit:
-                    chunk = os.read(fd, min(65536, limit + 1 - total))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                if total > limit:
-                    raise Unavailable('source_too_large')
-                data = b''.join(chunks)
+                data = read_bounded(fd, limit)
+                # File times move in steps: a same-size write inside one step leaves
+                # the signature as it was. Only a second read can show it.
+                if read_bounded(fd, limit) != data:
+                    raise Unavailable('changed_during_read')
             after = os.fstat(fd)
             named = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             if (signature(before) != signature(after) or signature(after) != signature(named)
