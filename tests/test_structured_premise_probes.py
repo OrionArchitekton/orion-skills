@@ -183,6 +183,34 @@ class PremiseProbesTest(unittest.TestCase):
         self.assertEqual(report['results'][0]['status'], 'unknown')
         self.assertNotIn('SECRET', json.dumps(report))
 
+    def test_same_size_change_within_one_clock_tick_is_unknown(self):
+        # File times move in steps. A same-size write inside one step leaves every
+        # field of the signature as it was, so only the content can show it.
+        from unittest.mock import patch
+        module = self.load_module()
+        target = self.root / 'config.txt'
+        target.write_text('enabled')
+        exact = module.signature
+        read = os.read
+
+        def without_times(info):
+            fields = exact(info)
+            return fields[:4] + fields[6:]
+
+        def racing_read(fd, size):
+            data = read(fd, size)
+            target.write_text('changed')
+            return data
+
+        with patch.object(module, 'signature', side_effect=without_times):
+            unchanged = module.report({'schema_version': 1, 'premises': [self.premise()]}, str(self.root))
+            self.assertEqual(unchanged['results'][0]['status'], 'confirmed')
+            with patch.object(module.os, 'read', side_effect=racing_read):
+                report = module.report({'schema_version': 1, 'premises': [self.premise()]}, str(self.root))
+        self.assertEqual(report['results'][0]['status'], 'unknown')
+        self.assertEqual(report['results'][0]['reason'], 'changed_during_read')
+        self.assertIsNone(report['results'][0]['source'])
+
     def test_manifest_errors_are_bounded_json_failures(self):
         for raw in ('{bad', '{"schema_version":1,"schema_version":1,"premises":[]}',
                     '{"schema_version":NaN,"premises":[]}', ' ' * 65537):

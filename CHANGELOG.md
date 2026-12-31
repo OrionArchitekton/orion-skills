@@ -4,6 +4,15 @@ All notable changes to the orion-skills library. This project follows Semantic
 Versioning (https://semver.org): adding a skill is a MINOR bump, a non-breaking change to
 an existing skill is a PATCH, and removing or breaking a skill is a MAJOR bump.
 
+## [Unreleased]
+
+### Fixed
+
+- **reprobe-stale-premise**: the optional helper could answer `confirmed` for
+  content that had already changed, when the new content had the same size and was
+  written within the same step of the file clock. It now reads the content twice
+  and answers `unknown` (`changed_during_read`) when the two reads differ.
+
 ## [1.0.0] - Unreleased (prepared 2026-11-26)
 
 MAJOR release: `delegate` now rejects workspace-local and relative CLI
